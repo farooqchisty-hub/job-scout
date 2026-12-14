@@ -28,8 +28,8 @@ Words you will see:
 2. Log in to Cloudflare. If you have no account, click **Sign up** and use your Gmail. No card is needed.
 3. If Cloudflare asks you to confirm your email, open Gmail and click the link in the email.
 4. You are on a page called **Set up your application**. Under **Git account**, click **New GitHub connection** and log in to GitHub.
-5. On the GitHub screen, click the green button to allow it (Authorize or Install).
-6. Back on Cloudflare, leave every name as it is.
+5. GitHub shows two screens. Click the green **Authorize** button, then leave **All repositories** selected and click the green **Install & Authorize** button. If GitHub asks you to confirm access, type the code or password it asks for.
+6. Back on Cloudflare you should see **Set up your application** with your GitHub name under **Git account**. If you see a page called **Select a repository** instead, that is the wrong page: go back to your first Cloudflare tab, or open the link from step 1 again. Leave every name as it is.
 7. Click the blue **Deploy** button at the bottom right.
 8. Wait about two minutes. Do not close the tab.
 9. When it says the deploy worked, click the link that ends in `workers.dev`. This is your agent's address.
