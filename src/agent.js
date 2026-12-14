@@ -18,7 +18,8 @@ import { planRun, stepRun, progress, buildRankMessages, readRankReply, fingerpri
 import { telegram, maskToken, matchMessage, TOKEN_SHAPE } from './telegram.js';
 import { COOKIE, SESSION_DAYS, checkThrottle, hashPassphrase, randomHex, readCookie, recordLogin, sameOrigin, sameString, sessionCookie, sha256 } from './auth.js';
 import { clean, cleanMultiline, plainText, redactContact, scrubOutput } from './text.js';
-import { askPage, claimPage, draftPage, homePage, howPage, loginPage, messagePage, setupPage } from './pages.js';
+import { applyPage, appliedPage, askPage, claimPage, draftPage, homePage, howPage, loginPage, messagePage, setupPage } from './pages.js';
+import { EMAIL_SHAPE, buildFillMessages, fillFromResume, mergeFill, readFillReply, tidyAnswers, unsureOf } from './apply.js';
 
 const PAIRING_WINDOW_MS = 60 * 60 * 1000;
 const PUBLIC_PER_MINUTE = 120;
@@ -152,6 +153,16 @@ export class JobScoutAgent extends DurableObject {
         if (!l) return html((n) => messagePage(n, 'Listing not found', 'This listing is no longer saved. It may have closed.'), 404);
         return html((n) => draftPage(n, l, memory.match(l.n)));
       }
+      if (path.startsWith('/apply/')) {
+        const l = memory.listing(path.slice(7));
+        if (!l) return html((n) => messagePage(n, 'Listing not found', 'This listing is no longer saved. It may have closed.'), 404);
+        return html((n) => applyPage(n, l));
+      }
+      if (path.startsWith('/applied/')) {
+        const a = memory.application(path.slice(9));
+        if (!a) return html((n) => messagePage(n, 'Application not found', 'This practice application is no longer saved.'), 404);
+        return html((n) => appliedPage(n, a));
+      }
       if (path === '/api/state') return json(this.state());
       if (path === '/api/telegram/status') return json(this.telegramState());
       return html((n) => messagePage(n, 'Page not found', 'There is no page at this address.'), 404);
@@ -174,6 +185,10 @@ export class JobScoutAgent extends DurableObject {
         return json({ ok: true });
       case '/api/draft':
         return this.writeDraft(request);
+      case '/api/apply/fill':
+        return this.fillApplication(request);
+      case '/api/apply/submit':
+        return this.submitApplication(request);
       case '/api/telegram/connect':
         return this.telegramConnect(request, url.origin);
       case '/api/telegram/disconnect':
@@ -247,6 +262,7 @@ export class JobScoutAgent extends DurableObject {
       public: memory.publicSettings(),
       questions: memory.recentQuestions(),
       chat: memory.recentChat(12),
+      applications: memory.recentApplications(),
       sentCount: memory.sql.exec('SELECT COUNT(*) AS c FROM sent').one().c,
     };
   }
@@ -293,6 +309,60 @@ export class JobScoutAgent extends DurableObject {
       if (e instanceof ModelError) throw new HttpError(e.kind === 'failed' ? 502 : 429, e.message);
       throw e;
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // Level 4: the agent fills a practice application, the student presses Apply
+  // -------------------------------------------------------------------------
+
+  /** The answers for one listing's practice form. One model call at most. It fills, it never submits. */
+  async fillApplication(request) {
+    const body = await readJson(request, 500);
+    const { memory } = this;
+    const l = memory.listing(body.n);
+    if (!l) throw new HttpError(404, 'This listing is no longer saved.');
+    const resume = memory.resume();
+    if (!resume) throw new HttpError(400, 'Add your resume in Setup first.');
+
+    // Answers the model wrote before are kept, so opening the form again costs nothing.
+    const fp = (await sha256(`${resume}\n${l.title}\n${l.company}\n${l.snip}`)).slice(0, 16);
+    const saved = memory.fill(l.n);
+    if (saved && saved.fp === fp && body.fresh !== true) return json({ fields: saved.fields, unsure: unsureOf(saved.fields), by: 'model', note: '', reused: true });
+
+    // Plain code reads what it can straight from the resume. It is the whole answer when the model is not available.
+    const fromCode = fillFromResume(resume, l);
+    let fields = fromCode;
+    let by = 'code';
+    let note = '';
+    try {
+      const reply = await callModel(this.env, memory, { bucket: 'owner', messages: buildFillMessages(resume, l), maxTokens: 600, json: true });
+      const fromModel = readFillReply(reply.text, resume, l);
+      if (fromModel) {
+        fields = mergeFill(fromModel, fromCode);
+        by = 'model';
+        memory.saveFill(l.n, fp, fields);
+      } else {
+        note = 'The model sent an answer that could not be read, so plain code filled in what it found in your resume.';
+      }
+    } catch (e) {
+      if (!(e instanceof ModelError)) throw e;
+      note = `${e.message} Plain code filled in what it found in your resume.`;
+    }
+    return json({ fields, unsure: unsureOf(fields), by, note, reused: false });
+  }
+
+  /** The student pressed Apply on the practice form. Nothing leaves this agent: the answers are saved in memory. */
+  async submitApplication(request) {
+    const body = await readJson(request, 12000);
+    const { memory } = this;
+    const l = memory.listing(body.n);
+    if (!l) throw new HttpError(404, 'This listing is no longer saved.');
+    // A human must say the answers are true. Without the tick, nothing is saved.
+    if (body.confirmed !== true) throw new HttpError(400, 'Tick the box first: "I have read every answer and it is true".');
+    const answers = tidyAnswers(body.answers);
+    if (answers.name.length < 2) throw new HttpError(400, 'Type your full name first.');
+    if (!EMAIL_SHAPE.test(answers.email)) throw new HttpError(400, 'Type your email address first.');
+    return json({ ok: true, id: memory.addApplication(l, answers) });
   }
 
   // -------------------------------------------------------------------------

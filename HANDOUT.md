@@ -163,7 +163,7 @@ Never share your bot token. It is the password for your bot.
 48. Or click **Open in my mail app**. A new email opens with the note in it. You add the address and you press send.
 49. Want a different note? Click **Write a new note with AI**.
 
-The agent never sends the email. The agent never fills in the apply form. That is your job, on purpose.
+The agent never sends the email. The agent never presses Apply on a company's form. That is your job, on purpose.
 
 ## Level 3. A public page for recruiters (10 minutes)
 
@@ -239,6 +239,34 @@ Some of these change your wishes. Open **Setup** to see what changed.
 
 Click **How this works** at the top. It shows the four parts of every agent: model, tools, memory, trigger.
 
+## Level 4. It fills the application, you press Apply (optional, 8 minutes)
+
+Do this level if you finish early. Your agent fills in a job application form while you watch. You read it. You press Apply.
+
+This is a practice form. It lives inside your own agent. Nothing goes to a company.
+
+58. Click **Matches**.
+59. On a match you like, click **Fill the application for me**.
+60. A practice application form opens. The job is named at the top. The form is empty.
+61. Watch. Your agent types the answers, one field after another. The line at the top says what it is filling.
+62. Wait until the line turns green and says **Your agent has finished**.
+63. Read every answer. Change anything that is wrong or does not sound like you.
+64. A field may say **Your agent was not sure. Fill this in yourself.** Your resume did not have that fact, so your agent left it blank. Type it yourself.
+65. Tick **I have read every answer and it is true**.
+66. Click **Apply**.
+67. The page says **Practice application sent. Nothing went to an employer.**
+68. Click **Back to matches**. Scroll down to **Applications**. Your practice application is listed there.
+
+The **Apply** button stays off until your agent has finished and you have ticked the box. Your agent cannot press it.
+
+Want different answers? Click **Ask my agent to fill it again**.
+
+Your Telegram message has the same link under each match: **Fill the practice application**.
+
+On real job sites the same idea works. An agent can fill the form. A human still reads it and presses Apply.
+
+To apply for real, click **Open the real listing** on the last page. Use your answers on the company's own form.
+
 ---
 
 ## If it breaks
@@ -258,11 +286,14 @@ Your free AI allowance for today is used up. Matches still work, with simpler no
 **5. You forgot your passphrase.**
 There is no reset. Open the link from step 1 again. Change the project name to `job-scout-2` and deploy. You get a new, empty agent at a new address. Do Parts B and C again.
 
+**6. The practice form stays empty, or many fields say "Your agent was not sure".**
+Click **Ask my agent to fill it again**. If the AI limit for today is reached, plain code still fills in what it finds in your resume. Your agent only uses facts from your resume, so add the missing fact to your resume in **Setup**, or type the answer yourself.
+
 ---
 
-## For winners: use your own model key
+## Optional: use your own model key
 
-If you were given an OpenRouter key, your agent can use it in place of the free allowance.
+If you have an OpenRouter key, your agent can use it in place of the free allowance.
 
 1. Click **Setup**. Go to **4. Optional: use my own model key**.
 2. Paste the key into **OpenRouter API key**. It starts with `sk-or-`.

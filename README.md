@@ -10,6 +10,7 @@ Press the button above. In about two minutes you have a private web address with
 - a **Find matches now** button that ranks real, open roles and writes a short pitch note for each;
 - a Telegram bot that sends your best three new matches every morning at 8:00 am India time;
 - a draft page for each match, with a Copy button and an "Open in my mail app" link;
+- a practice application form for each match, which the agent fills in while you watch. You read it and you press Apply;
 - an optional public page where a recruiter can ask questions and the agent answers only from your resume;
 - a chat box where the agent can use its own tools.
 
@@ -25,12 +26,23 @@ The button deploys this repository: https://github.com/farooqchisty-hub/job-scou
 | --- | --- | --- |
 | Model | The brain. Workers AI, model `@cf/google/gemma-4-26b-a4b-it`. One function, `callModel`, is the only place a model is called. | `src/model.js` |
 | Tools | Things the model can ask for: `search_listings`, `update_preferences`, `draft_note`. | `src/tools.js` |
-| Memory | One SQLite database inside a Durable Object: resume, wishes, listings, notes, chat, usage. | `src/memory.js` |
+| Memory | One SQLite database inside a Durable Object: resume, wishes, listings, notes, chat, practice applications, usage. | `src/memory.js` |
 | Trigger | What wakes it: the daily clock (cron), your button, a Telegram command, a recruiter's question. | `src/triggers.js` |
 
-Other files: `src/agent.js` (the Durable Object and every route), `src/scout.js` (the scout run), `src/sources.js` and `src/companies.js` (job boards), `src/pages.js` (HTML), `src/auth.js`, `src/telegram.js`, `src/text.js`, `src/fallback-feed.json` (saved listings).
+Other files: `src/agent.js` (the Durable Object and every route), `src/scout.js` (the scout run), `src/sources.js` and `src/companies.js` (job boards), `src/pages.js` (HTML), `src/apply.js` (Level 4, the practice application), `src/auth.js`, `src/telegram.js`, `src/text.js`, `src/fallback-feed.json` (saved listings).
 
 The agent's own "How this works" page shows the same four parts with live numbers.
+
+## Level 4: it fills the application, you press Apply
+
+Every match has a **Fill the application for me** button. It opens a practice application form for that job, served by the same Worker behind the same login. Nothing on it goes to an employer.
+
+- The form loads empty. One model call gets the resume and the job and returns the answers as JSON. The page types them into the fields, one after another.
+- Plain code keeps it honest (`src/apply.js`). The email and the start date are copied by code from the resume. A name, college, degree, year, skill or link from the model is kept only if it is in the resume. In the two long answers, a sentence with a link, a contact detail, or a number that is not in the resume (or in the job's title) is removed. They are cut to about 90 words.
+- A field that cannot be filled from the resume stays blank and says "Your agent was not sure. Fill this in yourself."
+- If the model is not available or sends bad JSON, plain code fills in what it can read from the resume.
+- The agent never submits. Apply is off until the typing has finished and the student has ticked "I have read every answer and it is true". The server refuses a form without the tick. The application is saved in memory and listed on the Matches page under Applications.
+- No new binding, account or service. There is no browser automation: the typing is a script on the agent's own page. On real job sites the same idea works, and a human still presses Apply.
 
 ## Where the listings come from
 
@@ -58,6 +70,8 @@ Cloudflare gives every free account 10,000 neurons of Workers AI a day. Plain co
 | Chat message, no tool | 1 | 13 to 17 |
 | Chat message that uses tools | 2 to 3 | 33 to 45 |
 | Public page answer | 1 | about 5 |
+| Fill the application for me, first time for a job | 1 | 15 to 30, an estimate from the price list. **Not measured** |
+| Fill the application for me, same job again | 0 | 0 |
 | Daily morning run | 0 or 1 | 0 to about 35 |
 
 Estimate per student:
@@ -67,7 +81,7 @@ Estimate per student:
 
 Hard stops, so the allowance cannot be burned:
 
-- the owner's own actions: 60 model calls a day;
+- the owner's own actions (runs, chat, new notes, filling a practice application): 60 model calls a day;
 - the public page: 40 answers a day by default (the owner can set 0 to 1,000), at most 120 a minute, questions capped at 300 characters, answers at 180 tokens;
 - the public page stops for the day once the agent has used 8,500 neurons; the owner's side stops at 9,700.
 
@@ -119,9 +133,11 @@ Then, in three terminals:
 
 ```
 node scripts/mock-services.mjs
-npx wrangler dev --port 9471
+npx wrangler dev --local --port 9471
 node scripts/smoke-test.mjs http://localhost:9471 mock
 ```
+
+`--local` keeps Wrangler from connecting to Cloudflare for the AI binding. The stand-in model does not need it. Without `--local`, Wrangler stops with an error if it is logged in to more than one Cloudflare account, unless `CLOUDFLARE_ACCOUNT_ID` is set.
 
 Do not add a `.dev.vars.example` or `.env.example` file to this repository. The Deploy to Cloudflare page would then ask every student to fill in secrets.
 

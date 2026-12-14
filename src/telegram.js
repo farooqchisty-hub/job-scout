@@ -38,6 +38,6 @@ export function matchMessage(item, rank, baseUrl) {
     '',
     item.src === 'himalayas' ? `Listing on Himalayas (apply from there): ${item.url}` : `Apply (official page): ${item.url}`,
   ];
-  if (baseUrl) lines.push(`Your note: ${baseUrl}/draft/${item.n}`);
+  if (baseUrl) lines.push(`Your note: ${baseUrl}/draft/${item.n}`, `Fill the practice application: ${baseUrl}/apply/${item.n}`);
   return lines.join('\n').slice(0, 3500);
 }

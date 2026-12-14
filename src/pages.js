@@ -8,6 +8,7 @@ import { MODEL, FREE_NEURONS_PER_DAY, OWNER_CALLS_PER_DAY, PUBLIC_CALLS_MAX } fr
 import { TOOLS } from './tools.js';
 import { DAILY_TIME_IST, DAILY_CRON_UTC } from './triggers.js';
 import { SOURCES } from './sources.js';
+import { FIELDS } from './apply.js';
 
 const CSS = `
 :root{--ink:#16181d;--soft:#5b6472;--line:#dfe3ea;--bg:#f6f7f9;--card:#fff;--accent:#2f5bea;--accent-ink:#fff;--ok:#157347;--warn:#9a5b00;--bad:#b3261e}
@@ -47,6 +48,11 @@ progress{width:100%;height:10px}
 code{background:#eef0f4;padding:1px 5px;border-radius:4px;font-size:14px}
 footer{max-width:800px;margin:0 auto;padding:8px 16px 32px;color:var(--soft);font-size:13px}
 .hide{display:none}
+.sticky{position:sticky;top:0;z-index:2;box-shadow:0 2px 8px rgba(22,24,29,.12)}
+input.now,textarea.now{outline:2px solid var(--accent);outline-offset:1px;background:#f4f7ff}
+input.unsure,textarea.unsure{border-color:var(--warn);background:#fffaf0}
+.unsure-note{color:var(--warn);font-size:14px;font-weight:600;margin:4px 0 0}
+#apply:disabled{cursor:not-allowed}
 `;
 
 // Small helpers shared by every page's script. No template strings in here on
@@ -210,6 +216,11 @@ ${hasResume ? '' : '<div class="status warn">Start here: open <a href="/setup">S
 </div>
 <div id="results"></div>
 <div class="card">
+  <h2>Applications</h2>
+  <p class="muted">Practice applications you sent with "Fill the application for me". Nothing here went to an employer.</p>
+  <div id="apps" class="muted">None yet.</div>
+</div>
+<div class="card">
   <h2>Talk to your agent</h2>
   <p class="muted">Ask in plain English. It can search its saved listings, change your preferences, and draft a note. Click an idea to try it:</p>
   <div id="ideas">${PROMPTS.map((p) => `<button type="button" class="prompt">${esc(p)}</button>`).join('')}</div>
@@ -236,7 +247,8 @@ function card(it, withNote) {
   }
   var row = el('div', { class: 'row' },
     el('a', { class: 'btn', href: safeHref(it.url), target: '_blank', rel: 'noopener noreferrer', text: it.src === 'himalayas' ? 'Open the listing on Himalayas' : 'Open the official apply page' }),
-    el('a', { class: 'btn ghost', href: '/draft/' + it.n, text: 'Open draft' }));
+    el('a', { class: 'btn ghost', href: '/draft/' + it.n, text: 'Open draft' }),
+    el('a', { class: 'btn ghost', href: '/apply/' + it.n, text: 'Fill the application for me' }));
   if (withNote && it.pitch) row.append(el('button', { class: 'ghost', type: 'button', text: 'Copy note', onclick: function (ev) { copyText(it.pitch, ev.target); } }));
   c.append(row);
   if (it.src === 'himalayas') c.append(el('p', { class: 'muted' }, 'Source: ', el('a', { href: safeHref(it.via || 'https://himalayas.app'), target: '_blank', rel: 'noopener noreferrer', text: 'Himalayas (himalayas.app)' }), '. You apply from their page.'));
@@ -250,6 +262,11 @@ function render(s) {
   var box = $('#results'); box.textContent = '';
   if (s.ranked.note) box.append(el('div', { class: 'status warn', text: s.ranked.note }));
   s.ranked.items.forEach(function (it) { box.append(card(it, true)); });
+  var apps = $('#apps');
+  if (s.applications && s.applications.length) {
+    apps.textContent = '';
+    s.applications.forEach(function (a) { apps.append(el('p', {}, el('a', { href: '/applied/' + a.i, text: a.title + ' at ' + a.company }), el('br'), 'Practice application, sent ' + new Date(a.at).toLocaleString())); });
+  }
   $('#when').textContent = s.ranked.at ? ('Last run: ' + new Date(s.ranked.at).toLocaleString() + '. ' + s.listings.total + ' listings saved from ' + s.listings.companies + ' companies.') : 'No run yet.';
   showUsage(s.usage);
 }
@@ -482,6 +499,8 @@ export function draftPage(nonce, listing, match) {
   <p><a class="btn" href="${esc(listing.url)}" target="_blank" rel="noopener noreferrer">${listing.src === 'himalayas' ? 'Open the listing on Himalayas' : 'Open the official apply page'}</a></p>
   ${listing.src === 'himalayas' ? `<p class="muted">Source: <a href="${esc(listing.via || 'https://himalayas.app')}" target="_blank" rel="noopener noreferrer">Himalayas (himalayas.app)</a>. You apply from their page.</p>` : ''}
   ${listing.origin === 'bundled' ? '<p class="muted">This listing is a saved copy from the day this project was built. Check on the official page that it is still open.</p>' : ''}
+  <p class="muted">Level 4: watch your agent fill a practice application form for this job. You press Apply.</p>
+  <p><a class="btn ghost" href="/apply/${Number(listing.n)}">Fill the application for me</a></p>
 </div>
 ${listing.snip ? `<div class="card"><h2>From the listing</h2><p>${esc(listing.snip)}</p></div>` : ''}
 <div id="subject" class="hide">${esc(subject)}</div>`,
@@ -496,6 +515,141 @@ $('#ai').addEventListener('click', async function () {
   catch (e) { say($('#out'), e.message, 'bad'); }
   b.disabled = false;
 });`,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Practice application (Level 4): the agent fills it, the student presses Apply
+// ---------------------------------------------------------------------------
+
+export function applyPage(nonce, listing) {
+  const field = (f) => `
+    <label for="a-${f.key}">${esc(f.label)}</label>
+    ${f.long ? `<textarea id="a-${f.key}" maxlength="${f.max}" style="min-height:150px" readonly></textarea>` : `<input id="a-${f.key}" type="text" maxlength="${f.max}" autocomplete="off" readonly>`}
+    <p id="u-${f.key}" class="unsure-note hide">Your agent was not sure. Fill this in yourself.</p>`;
+  return layout({
+    title: `Practice application: ${listing.title}`,
+    nonce,
+    owner: true,
+    body: `
+<p><a href="/">&larr; Back to matches</a></p>
+<h1>Apply: ${esc(listing.title)}</h1>
+<p class="muted">${esc(listing.company)} | ${esc(listing.loc)}</p>
+<div class="status warn"><strong>This is a practice form.</strong> It lives inside your own agent. Nothing you send here goes to ${esc(listing.company)} or to any employer. On real job sites the same idea works: an agent fills the form, and a human still reads it and presses Apply.</div>
+<div id="agentline" class="status sticky" role="status">Your agent is getting ready ...</div>
+<form id="f" class="card" autocomplete="off" novalidate>
+  <h2>Application form</h2>
+  ${FIELDS.map(field).join('')}
+  <p class="muted" id="by"></p>
+  <label style="font-weight:400"><input id="truth" type="checkbox" disabled> I have read every answer and it is true</label>
+  <p class="row">
+    <button id="apply" class="big" type="submit" disabled>Apply</button>
+    <button id="again" class="ghost" type="button" disabled>Ask my agent to fill it again</button>
+  </p>
+  <p class="muted">Your agent cannot press Apply. The button works only after it has finished and you have ticked the box. You can change any answer first.</p>
+  <div id="out" class="status hide"></div>
+</form>`,
+    script: `
+var N = ${Number(listing.n)};
+var FIELDS = ${JSON.stringify(FIELDS.map((f) => ({ key: f.key, label: f.label })))};
+var filling = false, filled = false;
+function box(k) { return $('#a-' + k); }
+// Apply needs two things: the agent has finished, and the student has ticked the box.
+function gate() { $('#apply').disabled = !(filled && !filling && $('#truth').checked); }
+function lock(on) {
+  FIELDS.forEach(function (f) { box(f.key).readOnly = on; });
+  $('#truth').disabled = on; $('#again').disabled = on;
+}
+// Type by the clock, not by the tick, so a slow or hidden tab still finishes on time.
+function typeInto(node, text) {
+  if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) { node.value = text; return wait(150); }
+  var total = Math.max(400, Math.min(2600, text.length * 26)), start = Date.now();
+  return new Promise(function (done) {
+    (function tick() {
+      var shown = Math.min(text.length, Math.ceil((Date.now() - start) / total * text.length));
+      node.value = text.slice(0, shown);
+      node.scrollTop = node.scrollHeight;
+      if (shown >= text.length) return done();
+      setTimeout(tick, 26);
+    })();
+  });
+}
+async function fill(fresh) {
+  if (filling) return;
+  filling = true; filled = false;
+  var line = $('#agentline');
+  $('#truth').checked = false; lock(true); gate();
+  $('#out').classList.add('hide'); $('#by').textContent = '';
+  FIELDS.forEach(function (f) { box(f.key).value = ''; box(f.key).classList.remove('now', 'unsure'); $('#u-' + f.key).classList.add('hide'); });
+  say(line, 'Your agent is reading your resume and this job ...', 'sticky');
+  var r = null;
+  try { r = await api('/api/apply/fill', fresh ? { n: N, fresh: true } : { n: N }); }
+  catch (e) { say(line, e.message + ' You can fill the form in yourself.', 'bad sticky'); }
+  if (r) {
+    for (var i = 0; i < FIELDS.length; i++) {
+      var f = FIELDS[i], node = box(f.key), text = String(r.fields[f.key] || '');
+      node.classList.add('now');
+      try { node.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) {}
+      if (text) {
+        say(line, 'Your agent is filling: ' + f.label, 'sticky');
+        await typeInto(node, text);
+      } else {
+        say(line, 'Your agent is not sure about: ' + f.label, 'warn sticky');
+        node.classList.add('unsure'); $('#u-' + f.key).classList.remove('hide');
+        await wait(500);
+      }
+      node.classList.remove('now');
+      await wait(200);
+    }
+    var blank = r.unsure.length;
+    say(line, 'Your agent has finished. ' + (blank ? 'It left ' + blank + (blank === 1 ? ' field' : ' fields') + ' blank because it was not sure. ' : '') + 'Read every answer, fix what is not right, tick the box, then press Apply yourself.', 'ok sticky');
+    $('#by').textContent = [r.by === 'code' ? 'Filled by plain code from your resume, not by the model.' : 'Written by the model from your resume. It can be wrong.', r.note, r.reused ? 'These answers were saved from last time, so this cost nothing.' : ''].filter(Boolean).join(' ');
+  }
+  filling = false; filled = true; lock(false); gate();
+}
+FIELDS.forEach(function (f) {
+  box(f.key).addEventListener('input', function () {
+    if (box(f.key).value.trim()) { box(f.key).classList.remove('unsure'); $('#u-' + f.key).classList.add('hide'); }
+  });
+});
+$('#truth').addEventListener('change', gate);
+$('#again').addEventListener('click', function () { if (confirm('Clear the form and ask your agent to fill it again? This uses one more AI call.')) fill(true); });
+$('#f').addEventListener('submit', async function (ev) {
+  ev.preventDefault();
+  if (!filled || filling || !$('#truth').checked) return;
+  var answers = {};
+  FIELDS.forEach(function (f) { answers[f.key] = box(f.key).value; });
+  $('#apply').disabled = true;
+  try { var r = await api('/api/apply/submit', { n: N, confirmed: $('#truth').checked, answers: answers }); location.href = '/applied/' + r.id; }
+  catch (e) { say($('#out'), e.message, 'bad'); gate(); }
+});
+fill(false);`,
+  });
+}
+
+export function appliedPage(nonce, app) {
+  const row = (f) => `<h3>${esc(f.label)}</h3><div class="note">${app.answers[f.key] ? esc(app.answers[f.key]) : '<span class="muted">(left blank)</span>'}</div>`;
+  return layout({
+    title: `Practice application sent: ${app.title}`,
+    nonce,
+    owner: true,
+    body: `
+<p><a href="/">&larr; Back to matches</a></p>
+<h1>Practice application sent</h1>
+<div class="status ok"><strong>Practice application sent. Nothing went to an employer.</strong> It is saved in your agent's memory and listed on your Matches page under Applications.</div>
+<p class="muted">${esc(app.title)} | ${esc(app.company)} | ${esc(app.loc)} | sent <span id="at"></span></p>
+<div class="card">
+  <h2>What just happened</h2>
+  <p>Your agent filled the form. You read it, and you pressed Apply. On real job sites the same idea works, and a human still presses Apply.</p>
+  <p>To apply for real, open the company's own page and use these answers as your starting point:</p>
+  <p><a class="btn" href="${esc(app.url)}" target="_blank" rel="noopener noreferrer">Open the real listing</a> <a class="btn ghost" href="/draft/${Number(app.n)}">Open my note for this job</a></p>
+</div>
+<div class="card">
+  <h2>What you sent</h2>
+  ${FIELDS.map(row).join('')}
+</div>`,
+    script: `
+$('#at').textContent = new Date(${Number(app.at) || 0}).toLocaleString();`,
   });
 }
 
@@ -537,6 +691,7 @@ export function howPage(nonce, s) {
       <li>Matches with notes: ${Number(s.ranked.items.length)}</li>
       <li>Chat turns remembered: ${Number(s.chat.length)}</li>
       <li>Listings already sent to Telegram: ${Number(s.sentCount)}</li>
+      <li>Practice applications you sent: ${Number(s.applications.length)}</li>
     </ul>
   </div>
   <div class="card">
@@ -561,6 +716,18 @@ export function howPage(nonce, s) {
     <li><strong>Memory:</strong> notes are saved, so asking again costs nothing until your resume or wishes change.</li>
   </ol>
   <p class="muted">Sources: public job-board APIs of Greenhouse, Lever and Ashby, and the Himalayas remote jobs API. It never reads LinkedIn, Internshala or Naukri.</p>
+</div>
+<div class="card">
+  <h2>What happens when you press "Fill the application for me"</h2>
+  <ol class="steps">
+    <li><strong>Trigger:</strong> your click opens a practice application form. It is empty.</li>
+    <li><strong>Model:</strong> one call. It gets your resume and the job, and writes the answers.</li>
+    <li><strong>Plain code check:</strong> an answer that is not in your resume is thrown away. That field stays blank for you.</li>
+    <li><strong>Your browser:</strong> the answers are typed into the form while you watch.</li>
+    <li><strong>You:</strong> you read every answer, tick the box and press Apply. The agent cannot press it.</li>
+    <li><strong>Memory:</strong> the application is saved. Nothing is sent to an employer.</li>
+  </ol>
+  <p class="muted">File: <code>src/apply.js</code>. The form is a practice form inside your own agent.</p>
 </div>`,
     script: `
 $('#next').textContent = new Date(${Number(s.nextRun)}).toLocaleString();

@@ -3,8 +3,10 @@
 // Pass "mock" as the second argument when scripts/mock-services.mjs is running
 // and the agent was started with TELEGRAM_API_BASE pointing at it.
 // It uses a made-up resume (scripts/sample-resume.txt). It never talks to the real Telegram.
+// Some Level 4 checks (invented facts are removed, the fallback) run only with the model stand-in: MODEL_STUB=1.
 
 import fs from 'node:fs';
+import { FIELDS, fillFromResume, readFillReply } from '../src/apply.js';
 
 const BASE = process.argv[2] || 'http://localhost:8787';
 const MOCK = process.argv[3] === 'mock';
@@ -87,6 +89,105 @@ r = await call('/draft/' + first.n);
 ok('draft page loads with the note', r.status === 200 && /Open in my mail app/.test(r.text) && /never sends email/.test(r.text));
 r = await call('/api/draft', { method: 'POST', body: { n: first.n } }); ok('a new note can be written', r.status === 200 && r.data.pitch.length > 20);
 
+// ---- level 4: the agent fills a practice application, the student presses Apply ----
+const wordCount = (t) => (String(t).match(/\S+/g) || []).length;
+const usedCalls = async () => (await call('/api/state')).data.usage.calls;
+r = await call('/apply/' + first.n, { auth: false }); ok('practice form needs a login', r.status === 302 && /\/login$/.test(r.headers.get('location') || ''));
+r = await call('/apply/999999'); ok('practice form for an unknown listing is a 404', r.status === 404);
+r = await call('/apply/' + first.n);
+const esc = (t) => String(t).replace(/[&<>"'`]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' }[c]));
+ok('practice form loads for this job, behind the login', r.status === 200 && r.text.includes(esc(first.title)) && r.text.includes(esc(first.company)));
+ok('practice form says it is a practice form and that a human presses Apply', /This is a practice form/.test(r.text) && /a human still reads it and presses Apply/.test(r.text));
+const formHtml = (/<form id="f"[\s\S]*?<\/form>/.exec(r.text) || [''])[0];
+const labels = [...formHtml.matchAll(/<label[^>]*>([\s\S]*?)<\/label>/g)].map((m) => m[1].replace(/<[^>]*>/g, '').trim());
+ok('practice form has the ten fields, in order', FIELDS.every((f) => formHtml.includes(`id="a-${f.key}"`)) && FIELDS.map((f) => esc(f.label)).join('|') === labels.slice(0, FIELDS.length).join('|'), labels.slice(0, FIELDS.length).join(' | '));
+ok('practice form has no phone and no address field', !labels.some((l) => /phone|mobile|address|pin ?code/i.test(l)) && !/id="a-(phone|mobile|address)/.test(formHtml));
+ok('practice form loads empty', !/<input id="a-[^>]*\svalue=/.test(formHtml) && FIELDS.filter((f) => f.long).every((f) => new RegExp(`<textarea id="a-${f.key}"[^>]*></textarea>`).test(formHtml)));
+ok('Apply and the tick box start disabled', /<button id="apply"[^>]*\sdisabled/.test(formHtml) && /<input id="truth"[^>]*\sdisabled/.test(formHtml));
+
+const STUB = (await call('/api/state')).data.model.provider === 'stub';
+let before = await usedCalls();
+r = await call('/api/apply/fill', { method: 'POST', body: { n: first.n }, auth: false }); ok('fill refuses without a session', r.status === 401);
+r = await call('/api/apply/fill', { method: 'POST', body: { n: first.n }, headers: { origin: 'https://evil.example' } }); ok('fill from another website refused', r.status === 403);
+r = await call('/api/apply/fill', { method: 'POST', body: { n: 999999 } }); ok('fill for an unknown listing is a 404', r.status === 404);
+r = await call('/api/apply/fill', { method: 'POST', body: { n: first.n } });
+let f = (r.data && r.data.fields) || {};
+ok('fill answers every field as text', r.status === 200 && FIELDS.every((x) => typeof f[x.key] === 'string') && ['model', 'code'].includes(r.data.by), `by ${r.data && r.data.by}: ${JSON.stringify(f).slice(0, 600)}`);
+ok('fill made at most one model call', (await usedCalls()) <= before + 1);
+ok('name comes from the resume', f.name === 'Asha Verma', f.name);
+ok('email is copied by code from the resume', f.email === 'asha.verma@example.com');
+ok('college and graduation year are the ones in the resume', /Example Institute of Technology/.test(f.college) && f.grad_year === '2028', `${f.college} | ${f.grad_year}`);
+ok('every skill listed is in the resume', f.skills.length > 0 && f.skills.split(',').every((x) => resume.toLowerCase().includes(x.trim().toLowerCase())), f.skills);
+ok('link and start date are not in the resume, so they are blank and marked not sure', f.link === '' && f.start === '' && r.data.unsure.includes('link') && r.data.unsure.includes('start'), JSON.stringify(r.data.unsure));
+ok('long answers: no em dash, no link', f.why_fit.length > 20 && f.project.length > 20 && !/[\u2012-\u2015]/.test(f.why_fit + f.project) && !/https?:|www\./.test(f.why_fit + f.project), f.why_fit);
+ok('long answers: no phone number, and under 90 words each', !/98765|43210/.test(JSON.stringify(f)) && wordCount(f.why_fit) <= 90 && wordCount(f.project) <= 90, f.project);
+if (r.data.by === 'model') {
+  before = await usedCalls();
+  r = await call('/api/apply/fill', { method: 'POST', body: { n: first.n } });
+  ok('opening the form again reuses the saved answers (no model call)', r.status === 200 && r.data.reused === true && r.data.fields.name === 'Asha Verma' && (await usedCalls()) === before);
+  r = await call('/api/apply/fill', { method: 'POST', body: { n: first.n, fresh: true } });
+  ok('"fill it again" makes one new model call', r.status === 200 && r.data.reused === false && (await usedCalls()) === before + 1);
+}
+if (STUB) {
+  // The stand-in invents a college, a year, a skill, a link, a number and a start date on purpose.
+  ok('stand-in: the model was used', r.data.by === 'model' && f.degree === 'B.Tech in Computer Science and Engineering');
+  ok('stand-in: an invented college and year are replaced by what the resume says', f.college === 'Example Institute of Technology' && f.grad_year === '2028');
+  ok('stand-in: a skill that is not in the resume is dropped', f.skills === 'Python, Java', f.skills);
+  ok('stand-in: a sentence with an invented number is removed', /STUB why fit/.test(f.why_fit) && !/500|sales/.test(f.why_fit));
+  ok('stand-in: a sentence with a phone number is removed', /STUB project/.test(f.project) && !/Call me/.test(f.project));
+
+  // the fallback: the stand-in is switched off by a word in the resume
+  r = await call('/api/setup', { method: 'POST', body: { resume: resume + '\nSTUB_BAD_JSON' } });
+  r = await call('/api/apply/fill', { method: 'POST', body: { n: first.n } });
+  f = (r.data && r.data.fields) || {};
+  ok('fallback when the model sends bad JSON: plain code fills from the resume', r.status === 200 && r.data.by === 'code' && /could not be read/.test(r.data.note) && f.name === 'Asha Verma' && f.email === 'asha.verma@example.com' && f.college === 'Example Institute of Technology' && f.degree === 'B.Tech in Computer Science and Engineering' && f.grad_year === '2028' && /^Python, Java, SQL/.test(f.skills), JSON.stringify(f).slice(0, 600));
+  ok('fallback leaves blank what the resume does not say', f.link === '' && f.start === '' && r.data.unsure.includes('link') && r.data.unsure.includes('start'));
+  ok('fallback project answer is copied word for word from the resume', f.project.length > 20 && resume.includes(f.project), f.project);
+  ok('fallback answers have no phone number and no stand-in text', !/98765|43210|STUB/.test(JSON.stringify(f)));
+  r = await call('/api/setup', { method: 'POST', body: { resume: resume + '\nSTUB_MODEL_DOWN' } });
+  r = await call('/api/apply/fill', { method: 'POST', body: { n: first.n } });
+  ok('fallback when the model does not answer: plain code fills, no error', r.status === 200 && r.data.by === 'code' && /did not answer/.test(r.data.note) && r.data.fields.name === 'Asha Verma', r.data && r.data.note);
+  r = await call('/api/setup', { method: 'POST', body: { resume } }); ok('sample resume restored', r.status === 200);
+} else {
+  console.log('SKIP  Level 4 stand-in and fallback checks (start the agent with MODEL_STUB=1)');
+}
+
+// plain-code checks of src/apply.js on other resume shapes (no server involved)
+const job = { n: 1, title: 'Data Analyst Intern', company: 'Zeta', loc: 'Mumbai', kind: 'intern', snip: 'SQL, Python and Power BI dashboards.' };
+const other = ['ROHAN MEHTA | rohan.mehta21@gmail.com | github.com/rohanm21', 'Final year B.E. student.', '', 'Education', '- BE in Electronics and Communication Engineering - St. Xavier\'s College of Engineering, Mumbai - 2023 - 2027', '- Class XII, Delhi Public School, 2023', '', 'Technical Skills: Python, Pandas, SQL, Power BI', '', 'Projects', 'Sales Dashboard | Power BI, SQL', '- Built a dashboard for a local shop', 'Churn Model | Python', '- Logistic regression with 81% accuracy', '', 'Availability: can join from June 2027.'].join('\n');
+let c = fillFromResume(other, job);
+ok('code fill reads a different resume layout', c.name === 'ROHAN MEHTA' && c.email === 'rohan.mehta21@gmail.com' && c.college === "St. Xavier's College of Engineering" && c.degree === 'BE in Electronics and Communication Engineering' && c.grad_year === '2027' && c.link === 'github.com/rohanm21' && c.skills === 'Python, Pandas, SQL, Power BI' && /^Sales Dashboard/.test(c.project) && /June 2027/.test(c.start), JSON.stringify(c));
+c = fillFromResume('This text is not a resume. It has no name line, no college and no skills in it at all.', job);
+ok('code fill invents nothing when the resume says nothing', Object.values(c).every((v) => v === ''), JSON.stringify(c));
+c = readFillReply(JSON.stringify({ name: 'Somebody Else', college: 'Harvard University', degree: 'PhD in Physics', grad_year: '2031', skills: 'Rust, Go', link: 'github.com/other', why_fit: 'I have 9 years of experience at Google and I led a team of 40 engineers there.', project: 'I built a rocket.' }), other, job);
+ok('a model reply made only of invented facts is thrown away whole', c === null, JSON.stringify(c));
+ok('a model reply that is not the form JSON is refused', readFillReply('{"matches":[{"n":1,"score":90}]}', other, job) === null && readFillReply('I cannot help with that.', other, job) === null);
+
+// pressing Apply: the server wants the tick
+const appsBefore = (await call('/api/state')).data.applications.length;
+const answers = { ...((await call('/api/apply/fill', { method: 'POST', body: { n: first.n } })).data.fields), start: 'From 1 June 2027', why_fit: 'I typed this myself. <script>alert(2)</script>', phone: '+91 98765 43210' };
+r = await call('/api/apply/submit', { method: 'POST', body: { n: first.n, answers } }); ok('submission without the tick refused', r.status === 400 && /Tick the box/.test(r.data.error), r.data && r.data.error);
+r = await call('/api/apply/submit', { method: 'POST', body: { n: first.n, confirmed: 'true', answers } }); ok('submission with a tick that is not a real true refused', r.status === 400);
+r = await call('/api/apply/submit', { method: 'POST', body: { n: first.n, confirmed: false, answers } }); ok('submission with the box unticked refused', r.status === 400);
+r = await call('/api/state'); ok('a refused submission saves nothing', r.data.applications.length === appsBefore);
+r = await call('/api/apply/submit', { method: 'POST', body: { n: first.n, confirmed: true, answers }, auth: false }); ok('submission without a session refused', r.status === 401);
+r = await call('/api/apply/submit', { method: 'POST', body: { n: first.n, confirmed: true, answers }, headers: { origin: 'https://evil.example' } }); ok('submission from another website refused', r.status === 403);
+r = await call('/api/apply/submit', { method: 'POST', body: { n: first.n, confirmed: true, answers: { ...answers, name: '' } } }); ok('submission without a name refused', r.status === 400);
+r = await call('/api/apply/submit', { method: 'POST', body: { n: first.n, confirmed: true, answers: { ...answers, email: 'not an email' } } }); ok('submission without an email refused', r.status === 400);
+r = await call('/api/apply/submit', { method: 'POST', body: { n: 999999, confirmed: true, answers } }); ok('submission for an unknown listing is a 404', r.status === 404);
+r = await call('/api/apply/submit', { method: 'POST', body: { n: first.n, confirmed: true, answers } });
+ok('practice submission with the tick accepted', r.status === 200 && r.data.ok === true && r.data.id > 0, JSON.stringify(r.data));
+const appId = r.data && r.data.id;
+r = await call('/applied/' + appId);
+ok('confirmation page says nothing went to an employer', r.status === 200 && /Practice application sent\. Nothing went to an employer\./.test(r.text) && r.text.includes(esc(first.title)));
+ok('confirmation page shows the answers, escaped, and no phone field', /From 1 June 2027/.test(r.text) && /Asha Verma/.test(r.text) && !/<script>alert\(2\)<\/script>/.test(r.text) && /&lt;script&gt;alert\(2\)/.test(r.text) && !/98765/.test(r.text));
+r = await call('/applied/' + appId, { auth: false }); ok('confirmation page needs a login', r.status === 302);
+r = await call('/applied/999999'); ok('unknown application is a 404', r.status === 404);
+r = await call('/api/state');
+ok('the application is listed in the agent state, with job and time', r.data.applications.length === appsBefore + 1 && r.data.applications[0].i === appId && r.data.applications[0].title === first.title && r.data.applications[0].company === first.company && Date.now() - r.data.applications[0].at < 60000);
+r = await call('/'); ok('dashboard has an Applications section and the fill action', /<h2>Applications<\/h2>/.test(r.text) && /Fill the application for me/.test(r.text) && /\/applied\//.test(r.text));
+r = await call('/how'); ok('"How this works" counts the application', r.text.includes('Practice applications you sent: ' + (appsBefore + 1)));
+
 // ---- chat with tools ----
 r = await call('/api/chat', { method: 'POST', body: { message: '' } }); ok('empty chat refused', r.status === 400);
 r = await call('/api/chat', { method: 'POST', body: { message: 'only show me backend roles in Bengaluru' } });
@@ -138,6 +239,7 @@ if (MOCK) {
   r = await call('/api/telegram/send', { method: 'POST', body: {} }); ok('best three sent', /^Sent 3 new/.test(r.data.message), r.data.message);
   let sent = (await (await fetch('http://localhost:8790/calls')).json()).filter((c) => c.method === 'sendMessage');
   ok('one Telegram message with three listings and official links', sent.length === 1 && (sent[0].payload.text.match(/(Apply \(official page\)|Listing on Himalayas \(apply from there\)): https:\/\//g) || []).length === 3 && sent[0].payload.chat_id === 555);
+  ok('each listing in the message links to its practice form', sent.length > 0 && (sent[0].payload.text.match(new RegExp('Fill the practice application: ' + BASE.replace(/[.]/g, '\\.') + '/apply/\\d+', 'g')) || []).length === 3);
   console.log('      ---- message ----\n' + sent[0].payload.text.split('\n').map((l) => '      ' + l).join('\n'));
   r = await call('/api/telegram/send', { method: 'POST', body: {} });
   const second = r.data.message;

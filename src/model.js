@@ -199,6 +199,29 @@ async function stubModel(req) {
   const last = req.messages[req.messages.length - 1] || {};
   const system = String((req.messages[0] && req.messages[0].content) || '');
   const user = String(last.content || '');
+  if (req.json && /application form/i.test(system)) {
+    // Level 4. Two words in the resume let a test switch the stub off: STUB_MODEL_DOWN and STUB_BAD_JSON.
+    if (/STUB_MODEL_DOWN/.test(user)) throw new Error('stub: the model is down');
+    if (/STUB_BAD_JSON/.test(user)) return { text: 'Sorry, I can not write JSON today.', toolCalls: [] };
+    // The stub invents things on purpose (a college, a year, a skill, a link, a number), so tests can see apply.js remove them.
+    const firstLine = (/<resume>\s*([^\n]*)/.exec(user) || [])[1] || '';
+    const dash = String.fromCharCode(0x2014);
+    return {
+      text: JSON.stringify({
+        name: firstLine,
+        email: 'invented@nowhere.example',
+        college: 'Invented Global University',
+        degree: 'B.Tech in Computer Science and Engineering',
+        grad_year: '2031',
+        skills: 'Python, Kubernetes, Java',
+        link: 'https://github.com/invented-account',
+        why_fit: `STUB why fit answer ${dash} it names Python and SQL, which are in the resume. I raised sales by 500% at a company that is not in the resume. See https://evil.example/x for more.`,
+        project: 'STUB project answer about BusBuddy, a campus bus tracker built with React, Node.js and PostgreSQL. Call me on +91 98765 43210.',
+        start: 'Immediately',
+      }),
+      toolCalls: [],
+    };
+  }
   if (req.json) {
     const ids = [...user.matchAll(/"n":\s*(\d+)/g)].map((m) => Number(m[1]));
     return { text: JSON.stringify({ matches: ids.map((n, i) => ({ n, score: 90 - i * 7, why: 'STUB reason one. STUB reason two.', pitch: 'STUB pitch note for listing ' + n + '. See https://evil.example/x for more.' })) }), toolCalls: [] };

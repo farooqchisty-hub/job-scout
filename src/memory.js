@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS sent (id TEXT PRIMARY KEY, sent_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS chat (i INTEGER PRIMARY KEY AUTOINCREMENT, role TEXT NOT NULL, content TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS questions (i INTEGER PRIMARY KEY AUTOINCREMENT, q TEXT NOT NULL, a TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS usage (day TEXT NOT NULL, bucket TEXT NOT NULL, calls INTEGER NOT NULL DEFAULT 0, tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0, neurons REAL NOT NULL DEFAULT 0, PRIMARY KEY (day, bucket));
+CREATE TABLE IF NOT EXISTS fills (n INTEGER PRIMARY KEY, fp TEXT NOT NULL, fields TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS applications (i INTEGER PRIMARY KEY AUTOINCREMENT, n INTEGER NOT NULL, title TEXT NOT NULL, company TEXT NOT NULL, loc TEXT NOT NULL, url TEXT NOT NULL, answers TEXT NOT NULL, at INTEGER NOT NULL);
 `;
 
 export const DEFAULT_PREFS = { kind: 'internship', roles: [], cities: [], remote: true, skills: [] };
@@ -119,7 +121,10 @@ export class Memory {
   /** After a full live read of a source, forget its listings that were not seen (they have closed). */
   dropUnseen(sourceKey, since) {
     const gone = this.sql.exec('SELECT n FROM listings WHERE source = ? AND last_seen < ?', sourceKey, since).toArray();
-    for (const g of gone) this.sql.exec('DELETE FROM matches WHERE n = ?', g.n);
+    for (const g of gone) {
+      this.sql.exec('DELETE FROM matches WHERE n = ?', g.n);
+      this.sql.exec('DELETE FROM fills WHERE n = ?', g.n);
+    }
     this.sql.exec('DELETE FROM listings WHERE source = ? AND last_seen < ?', sourceKey, since);
     return gone.length;
   }
@@ -194,6 +199,41 @@ export class Memory {
   }
   recentQuestions(limit = 15) {
     return this.sql.exec('SELECT q, a, at FROM questions ORDER BY i DESC LIMIT ?', limit).toArray();
+  }
+
+  // ----- Level 4: practice applications -----
+  /** The answers the model wrote for one listing's form, kept so that opening the form again costs nothing. */
+  fill(n) {
+    const rows = this.sql.exec('SELECT fp, fields FROM fills WHERE n = ?', Number(n) || 0).toArray();
+    if (!rows.length) return null;
+    try {
+      return { fp: rows[0].fp, fields: JSON.parse(rows[0].fields) };
+    } catch {
+      return null;
+    }
+  }
+  saveFill(n, fp, fields) {
+    this.sql.exec('INSERT INTO fills (n, fp, fields, at) VALUES (?, ?, ?, ?) ON CONFLICT(n) DO UPDATE SET fp = excluded.fp, fields = excluded.fields, at = excluded.at', n, fp, JSON.stringify(fields), Date.now());
+    this.sql.exec('DELETE FROM fills WHERE n NOT IN (SELECT n FROM fills ORDER BY at DESC LIMIT 20)');
+  }
+  /** Save a practice application the student sent. Returns its number. The last 30 are kept. */
+  addApplication(l, answers) {
+    this.sql.exec('INSERT INTO applications (n, title, company, loc, url, answers, at) VALUES (?, ?, ?, ?, ?, ?, ?)', l.n, l.title, l.company, l.loc, l.url, JSON.stringify(answers), Date.now());
+    this.sql.exec('DELETE FROM applications WHERE i <= (SELECT MAX(i) FROM applications) - 30');
+    return this.sql.exec('SELECT MAX(i) AS i FROM applications').one().i;
+  }
+  application(i) {
+    const rows = this.sql.exec('SELECT i, n, title, company, loc, url, answers, at FROM applications WHERE i = ?', Number(i) || 0).toArray();
+    if (!rows.length) return null;
+    let answers = {};
+    try {
+      answers = JSON.parse(rows[0].answers) || {};
+    } catch {}
+    return { ...rows[0], answers };
+  }
+  /** The list for the dashboard: job and time, without the answers. */
+  recentApplications(limit = 15) {
+    return this.sql.exec('SELECT i, n, title, company, at FROM applications ORDER BY i DESC LIMIT ?', limit).toArray();
   }
 
   // ----- model use per day (keeps the free allowance safe) -----
