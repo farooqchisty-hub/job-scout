@@ -27,10 +27,10 @@ Words you will see:
 
 2. Log in to Cloudflare. If you have no account, click **Sign up** and use your Gmail. No card is needed.
 3. If Cloudflare asks you to confirm your email, open Gmail and click the link in the email.
-4. Cloudflare asks to connect GitHub. Click the GitHub button and log in.
+4. You are on a page called **Set up your application**. Under **Git account**, click **New GitHub connection** and log in to GitHub.
 5. On the GitHub screen, click the green button to allow it (Authorize or Install).
 6. Back on Cloudflare, leave every name as it is.
-7. Click the blue button at the bottom (Create and deploy).
+7. Click the blue **Deploy** button at the bottom right.
 8. Wait about two minutes. Do not close the tab.
 9. When it says the deploy worked, click the link that ends in `workers.dev`. This is your agent's address.
 10. Save that address. Paste it into your phone notes.
